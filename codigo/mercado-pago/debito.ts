@@ -177,13 +177,37 @@ export function crearDebito(cuenta: Cuenta): Debito {
 
     async cuotas(id) {
       validarId(id);
-      const r = await pedirMp<{ results?: CuotaConsultada[] }>(
-        credencial,
-        "GET",
-        `/authorized_payments/search?preapproval_id=${id}`,
-      );
+      // Revisión del 09/12/2026: si la respuesta dice que hay más cuotas (`paging.total`) que las que trajo, se piden
+      // las páginas siguientes con `offset` (hasta 20). Si Mercado Pago repite una página (no toma el `offset`), corta.
+      const todas: CuotaConsultada[] = [];
+      const vistas = new Set<string>();
+      for (let pagina = 0; pagina < 20; pagina++) {
+        const desde = todas.length;
+        const r = await pedirMp<{
+          results?: CuotaConsultada[];
+          paging?: { total?: number };
+        }>(
+          credencial,
+          "GET",
+          `/authorized_payments/search?preapproval_id=${id}${desde ? `&offset=${desde}` : ""}`,
+        );
+        const nuevas = (r.results ?? []).filter((c) => {
+          const clave = JSON.stringify([c.id ?? null, c.payment?.id ?? null]);
+          if (vistas.has(clave)) return false;
+          vistas.add(clave);
+          return true;
+        });
+        todas.push(...nuevas);
+        const total = r.paging?.total;
+        if (
+          nuevas.length === 0 ||
+          typeof total !== "number" ||
+          todas.length >= total
+        )
+          break;
+      }
       // Comprobado el 21/11/2026: apenas creada, la cuota puede venir en la búsqueda sin id todavía; esa se saltea.
-      return (r.results ?? [])
+      return todas
         .filter(
           (c) => c.id !== undefined && c.id !== null && String(c.id) !== "",
         )

@@ -8,4 +8,4 @@ Paquete independiente para cobrar con Mercado Pago en una app hecha con **Supaba
 
 Cada proyecto usa su propia copia: copiá la carpeta a tu repositorio y seguí `INCORPORAR.md`. Los cambios generales se proponen acá, no en la copia de cada app.
 
-**Probado:** pruebas de la base (179), pruebas del programa (69), control de que se copia solo, y un recorrido con Mercado Pago de prueba (pago, débito con su primera cuota, devolución). **No probado todavía:** avisos de Mercado Pago llegando a una dirección publicada (se simularon con la firma real) y los nombres de los menús del panel de Mercado Pago que cita la guía.
+**Probado:** las pruebas de la base y del programa del paquete, el control de que se copia solo y un recorrido con Mercado Pago de prueba (pago, débito con su primera cuota, devolución). El detalle, lo que cambió en cada versión y lo que falta probar están en [`LEEME.md`](LEEME.md).

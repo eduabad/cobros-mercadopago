@@ -180,6 +180,40 @@ describe("aviso de Mercado Pago de una cuenta", () => {
     });
   });
 
+  it("007: al anotar el débito por su aviso, aplica sus cuotas (la que llegó antes quedó sin aplicar)", async () => {
+    const conDebito = {
+      cuenta: "cuenta_a",
+      consultar: async () => ({
+        mpSuscripcionId: cuota.mpSuscripcionId,
+        referencia: PAGO,
+        estadoMedio: "authorized",
+        estado: "activo",
+        monto: 100,
+        moneda: "ARS",
+        paginaUrl: null,
+        proximoCobro: null,
+      }),
+      cuotas: async () => [cuota],
+    } as unknown as Debito;
+    const { d, db } = deps({ debito: conDebito });
+    expect(
+      (
+        await recibirAvisoMercadoPago(
+          aviso("subscription_preapproval", cuota.mpSuscripcionId),
+          d,
+        )
+      ).status,
+    ).toBe(200);
+    expect(db.llamadas.map((l) => l.funcion)).toEqual([
+      "registrar_debito",
+      "aplicar_pago",
+    ]);
+    expect(db.llamadas[1].args).toMatchObject({
+      p_mp_suscripcion_id: cuota.mpSuscripcionId,
+      p_mp_pago_id: "189820623589",
+    });
+  });
+
   it("un tipo desconocido o un id raro se ignora con 200", async () => {
     const { d, db } = deps();
     expect(

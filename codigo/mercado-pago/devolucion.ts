@@ -65,6 +65,9 @@ export function crearDevolucion(cuenta: Cuenta): Devolver {
     async deOrder({ claveNoDuplicar, mpOrderId, mpPagoId, monto }) {
       if (!ID_ORDER.test(mpOrderId))
         throw new Error("Número de operación inválido.");
+      // 007: una devolución parcial necesita el pago de la order; sin él, Mercado Pago devolvería el total.
+      if (monto !== undefined && !mpPagoId)
+        throw new Error("Devolución parcial sin el pago de la operación.");
       const parcial = monto !== undefined && mpPagoId;
       const o = await order.refund({
         id: mpOrderId,

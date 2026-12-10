@@ -84,6 +84,9 @@ export async function hacerDevolucion(
     registrarFallaDelMedio("devolver", deps.devolver.cuenta, e, {
       devolucionId: d.id,
     });
+    // 007: cada falla suma un intento; al tope (o si el pago ya no está aprobado) la base la pasa a `fallo_medio`,
+    // visible para la app, en vez de quedar `pedida` para siempre.
+    await deps.db.rpc("anotar_falla_de_devolucion", { p_devolucion: d.id });
     return { ok: false, error: "medio" };
   }
   const h = await deps.db.rpc("registrar_devolucion", {
@@ -113,7 +116,13 @@ export async function reintentarDevoluciones(
   deps: { db: BaseDeServidor; devolver: Devolver },
   limite = 20,
 ): Promise<ResultadoReintentos> {
-  const res: ResultadoReintentos = { revisadas: 0, hechas: 0, sinSaldo: 0, pendientes: 0, errorDeBase: null };
+  const res: ResultadoReintentos = {
+    revisadas: 0,
+    hechas: 0,
+    sinSaldo: 0,
+    pendientes: 0,
+    errorDeBase: null,
+  };
   const { data, error } = await deps.db.rpc("devoluciones_pendientes", {
     p_cuenta: deps.devolver.cuenta,
     p_limite: limite,

@@ -1,6 +1,7 @@
 import "server-only";
 import {
   aplicarCuota,
+  aplicarCuotasDeDebito,
   aplicarResultado,
   anotarDebitoConsultado,
   registrarErrorDelMedio,
@@ -82,7 +83,16 @@ async function aplicarSegunTipo(
     );
   }
   const d = await deps.debito.consultar(id);
-  return anotarDebitoConsultado(deps.db, cuenta, d);
+  const anotado = await anotarDebitoConsultado(deps.db, cuenta, d);
+  // 007: una cuota que llegó antes que el débito quedó sin aplicar (la base contestó `debito_por_anotar`): al anotar el
+  // débito se consultan y se aplican sus cuotas (lo ya aplicado vuelve como `repetido`).
+  if (anotado === "debito_anotado")
+    await aplicarCuotasDeDebito(
+      { db: deps.db, debito: deps.debito },
+      d.mpSuscripcionId,
+      origen,
+    );
+  return anotado;
 }
 
 export async function recibirAvisoMercadoPago(

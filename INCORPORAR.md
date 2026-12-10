@@ -30,9 +30,11 @@ En el editor SQL de Supabase (o como migraciones, en este orden), **una vez y en
 4. `base/004-abonos.sql`
 5. `base/005-permisos.sql` (el cierre de permisos)
 6. `base/006-abonos-servidor.sql` (funciones del servidor para la cuota por período, con sus permisos propios)
-7. **Su archivo propio** (paso 3).
+7. `base/007-revision.sql` (arreglos de la revisión de seguridad del 25/11/2026; **obligatorio**, ver `LEEME.md`, "Lo que cambió en 007")
+8. `base/008-revision-diaria.sql` (la lista de débitos para la revisión diaria; ver paso 6)
+9. **Su archivo propio** (paso 3).
 
-Una base que ya tenía 001 a 005 de una versión anterior del paquete se pone al día corriendo solo `006`.
+Una base que ya tenía 001 a 005 de una versión anterior del paquete se pone al día corriendo `006`, `007` y `008`; una que ya tenía 001 a 006, corriendo `007` y `008`; una que ya tenía 001 a 007, corriendo solo `008`.
 
 Si alguno de los esquemas `cobros`, `cobros_privado` o `cobros_ganchos` ya existe, el 001 falla sin tocar nada.
 
@@ -40,13 +42,13 @@ Después, en Settings > Data API > **Exposed schemas**, sume `cobros` (y el esqu
 
 ### Correr las pruebas de la base
 
-- `base/pruebas-paquete.sql` en el editor SQL. Crea una app de prueba dentro de una transacción y la deshace sola. El resultado sale **como error, a propósito**: `RESULTADO: 179 de 179 bien | SALEN: 0 | FALLAS: ninguna`. Si su archivo propio ya reemplazó los ganchos, las pruebas G1 a G3 "salen" (no cuentan) y da 176 de 176.
+- `base/pruebas-paquete.sql` en el editor SQL. Crea una app de prueba dentro de una transacción y la deshace sola. El resultado sale **como error, a propósito**: `RESULTADO: 209 de 209 bien | SALEN: 0 | FALLAS: ninguna`. Si su archivo propio ya reemplazó los ganchos, las pruebas G1 a G3 "salen" (no cuentan) y da `206 de 206 bien | SALEN: 3`.
 - `node paquetes/cobros-mercadopago/pruebas/probar-copia-base.mjs salida.sql` controla que la base no nombre ninguna app y arma una copia con los esquemas renombrados (`zz_copia_cobros*`); corra `salida.sql` en el editor SQL: tiene que dar el mismo `RESULTADO` y no deja nada.
 - Del código: `npx vitest run paquetes/cobros-mercadopago` (sin servicios de afuera) y `node paquetes/cobros-mercadopago/pruebas/probar-copia-codigo.mjs` (compila `codigo/` solo).
 
 ## 3. Su archivo propio de base
 
-Es lo único que su app escribe sobre el paquete. Va después de `006`. Modelo completo: `ejemplo/base/mi-app.sql`. Tiene que traer:
+Es lo único que su app escribe sobre el paquete. Va después de `008`. Modelo completo: `ejemplo/base/mi-app.sql`. Tiene que traer:
 
 1. **Las cuentas que cobran** (una por cada cuenta de Mercado Pago):
    ```sql
@@ -208,8 +210,12 @@ Todo en `@cobros/abonos/servicio` (el `pagadorId` sale siempre de la sesión):
 
 | Tarea          | Cada cuánto                    | Qué hace                                                                                                                                                                               |
 | -------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Diaria         | Una vez por día (de madrugada) | `cobros_privado.vencer_paginas()` y `cobros_privado.reponer_cancelaciones_fallidas()` (por una función suya) y, si usa abonos, `aplicarCambioDePrecio`. Ruta: `ejemplo/app/api/tareas/diaria/route.ts` |
+| Diaria         | Una vez por día (de madrugada) | `cobros_privado.vencer_paginas()` y `cobros_privado.reponer_cancelaciones_fallidas()` (por una función suya) y, si usa abonos, `aplicarCambioDePrecio`. **Si usa débito automático:** `revisarDebitos` (`revision-de-debitos.ts`), una vez por cada cuenta que cobra (ver abajo). Ruta: `ejemplo/app/api/tareas/diaria/route.ts` |
 | Cada 5 minutos | Mientras haya algo que hacer   | `procesarPedidos` (pausar, reanudar, cambiar el monto y cancelar débitos en Mercado Pago, de a uno, en orden y con un solo proceso a la vez), `avisarRevisiones` (pagos para revisar, con un aviso que llegue a una persona) y `reintentarDevoluciones` |
+
+### La revisión diaria de los débitos (si usa débito automático)
+
+Las cuotas de cada mes y los cambios que la persona hace desde Mercado Pago (pausar, cancelar) llegan por aviso. Si un aviso se pierde, sin esta revisión la cuota no se acredita nunca. `revisarDebitos({ db, debito: cuenta("principal").debito })` le pregunta a Mercado Pago por cada débito de esa cuenta con dueño (activos, pausados y cancelados hace menos de 40 días) y anota lo que falte **por el mismo camino que el aviso**: una cuota ya aplicada no se aplica dos veces, así que el aviso y la revisión pueden cruzarse. Primero las cuotas (solo las nuevas o con otro estado; un rechazo anterior a una cuota aprobada no se anota) y después el estado, que la base copia con la fila bloqueada y nunca sobre un débito cancelado en la base ni sobre uno con un pedido esperando en la cola. Una cuota o un débito que falla no frena a los demás y queda primero para la vuelta siguiente. La base da el orden: primero los débitos en los días de su cobro mensual (hasta 7 días después del día del mes del alta), después los revisados hace más tiempo. Corta a los 35 segundos (`maxMs`) y devuelve cuántos quedaron sin revisar (`sinRevisar`): si quedan muchos, súbale `maxMs` y el `maxDuration` de la ruta, o llámela más de una vez por día. Devuelve `errorDeBase: true` si la base no dio la lista (la ruta del ejemplo contesta 500). Conviene limitar cuántas veces por hora se puede llamar (la app que armó el paquete: 3 por hora).
 
 La ruta de cada 5 minutos ya está hecha: `ejemplo/app/api/tareas/cada-5-minutos/route.ts`. Pide `Authorization: Bearer <CRON_SECRET>`.
 
@@ -280,7 +286,8 @@ Los nombres exactos de los menús pueden cambiar; lo que importa es que lleguen 
 1. Use las **credenciales de prueba** y los **usuarios de prueba** de Mercado Pago (vendedor y comprador; se crean en "Tus integraciones" > "Cuentas de prueba"). Las tarjetas de prueba (por ejemplo Mastercard `5031 7557 3453 0604`, vencimiento `11/30`, código `123`) aprueban si el titular se llama `APRO` y rechazan con `OTHE`.
 2. Para recibir avisos reales en su computadora hace falta una dirección pública (por ejemplo un túnel). Sin ella, se puede simular: firmar el aviso como Mercado Pago (`pruebas/ayuda.ts`, `firmar`) y llamar a la ruta. La consulta a Mercado Pago que hace la ruta es real igual.
 3. Qué se probó de punta a punta con la app de ejemplo (24/11/2026, Mercado Pago de prueba): la página del botón "Pagar"; un pago con tarjeta de prueba aprobado y aplicado una sola vez por la ruta de avisos (aviso firmado y simulado, consulta real); la devolución por la API (real); el débito del plan mensual con la tarjeta, con su primera cuota aplicada al abono (real, unos 12 segundos); y la baja, con la cancelación del débito hecha por la cola de pedidos (real). Detalle: `docs/entregas/PAQUETE-COBROS/punta-a-punta.json` del proyecto que armó el paquete.
-4. Antes de producción: cambie las credenciales y la clave de avisos por las de producción, cargue la dirección de producción en el panel y haga un pago real chico que después devuelva.
+4. **Lo que todavía no se comprobó con Mercado Pago:** las cuotas de los meses siguientes de un débito automático (de la segunda en adelante) y los cambios que la persona hace desde su cuenta de Mercado Pago (pausar o cancelar). El programa los atiende con los avisos `subscription_authorized_payment` y `subscription_preapproval` (paso 7) y, si un aviso se pierde, con la revisión diaria (`revisarDebitos`, paso 6), pero con Mercado Pago solo se vio la primera cuota. Para que los avisos lleguen, la aplicación de Mercado Pago de **su** app tiene que tener cargada la dirección de avisos de su app: una suscripción no acepta una dirección propia y usa la de la aplicación.
+5. Antes de producción: cambie las credenciales y la clave de avisos por las de producción, cargue la dirección de producción en el panel y haga un pago real chico que después devuelva.
 
 ## 9. Lo que la app no tiene que hacer nunca
 

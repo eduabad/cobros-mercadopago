@@ -1,9 +1,9 @@
 // Prueba de que la base del paquete se copia sola (DISENO.md §5.3, controles b, c y f).
 //   node paquetes/cobros-mercadopago/pruebas/probar-copia-base.mjs <archivo de salida.sql>
 // b. Ni los SQL de base/ nombran nada de una app (palabras completas, sin mayúsculas ni tildes).
-// c. Todo lo que definen base/001 a 006 vive en cobros, cobros_privado o cobros_ganchos (salvo el disparador sobre
+// c. Todo lo que definen base/001 a 007 vive en cobros, cobros_privado o cobros_ganchos (salvo el disparador sobre
 //    auth.users, que es del paquete y lleva su nombre).
-// f. Arma base/001 a 006 + pruebas-paquete.sql con los esquemas renombrados (zz_copia_cobros...) en el archivo de salida,
+// f. Arma base/001 a 007 + pruebas-paquete.sql con los esquemas renombrados (zz_copia_cobros...) en el archivo de salida,
 //    para correrlo en cualquier base: es una sola transacción que se deshace sola al final (el resultado sale como error).
 import fs from "node:fs";
 import path from "node:path";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 const aqui = path.dirname(fileURLToPath(import.meta.url));
 const base = path.join(aqui, "..", "base");
 const archivos = ["001-esquemas-y-tablas.sql", "002-funciones.sql", "003-ganchos.sql", "004-abonos.sql", "005-permisos.sql",
-  "006-abonos-servidor.sql"];
+  "006-abonos-servidor.sql", "007-revision.sql", "008-revision-diaria.sql"];
 const pruebas = "pruebas-paquete.sql";
 const leer = (f) => fs.readFileSync(path.join(base, f), "utf8");
 let ok = true;

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { hacerDevolucion, reintentarDevoluciones } from "../codigo/devoluciones";
+import {
+  hacerDevolucion,
+  reintentarDevoluciones,
+} from "../codigo/devoluciones";
 import type { Devolver } from "../codigo/mercado-pago/devolucion";
 import {
   ErrorDelMedio,
@@ -81,6 +84,20 @@ describe("devoluciones", () => {
       estado: "fallo_saldo",
       mpDevolucionId: null,
     });
+  });
+  it("007: Mercado Pago falla por otra causa: anota la falla (la base la pasa a fallo_medio al tope)", async () => {
+    const db = baseDeMentira(() => ({ data: "pedida", error: null }), filas);
+    const r = await hacerDevolucion(
+      { db, devolver: devolver(new ErrorDelMedio("internal_error", {}, 500)) },
+      DEV,
+    );
+    expect(r).toEqual({ ok: false, error: "medio" });
+    expect(db.llamadas).toContainEqual(
+      expect.objectContaining({
+        funcion: "anotar_falla_de_devolucion",
+        args: { p_devolucion: DEV },
+      }),
+    );
   });
   it("una devolución de otra cuenta no se hace", async () => {
     const db = baseDeMentira(() => ({ data: null, error: null }), {
@@ -210,7 +227,10 @@ describe("registros sin credenciales", () => {
 describe("reintento de devoluciones", () => {
   it("reintenta las que siguen pedidas, de su cuenta, con su id como clave", async () => {
     const db = baseDeMentira(
-      (l) => (l.funcion === "devoluciones_pendientes" ? { data: [{ id: DEV }], error: null } : { data: null, error: null }),
+      (l) =>
+        l.funcion === "devoluciones_pendientes"
+          ? { data: [{ id: DEV }], error: null }
+          : { data: null, error: null },
       filas,
     );
     const d = devolver();
@@ -221,16 +241,28 @@ describe("reintento de devoluciones", () => {
       pendientes: 0,
       errorDeBase: null,
     });
-    expect(db.llamadas[0]).toMatchObject({ funcion: "devoluciones_pendientes", args: { p_cuenta: "cuenta_a" } });
+    expect(db.llamadas[0]).toMatchObject({
+      funcion: "devoluciones_pendientes",
+      args: { p_cuenta: "cuenta_a" },
+    });
     expect(d.pedidos[0]).toMatchObject({ claveNoDuplicar: DEV });
   });
   it("si Mercado Pago vuelve a fallar, queda pendiente para la vuelta siguiente", async () => {
     const db = baseDeMentira(
-      (l) => (l.funcion === "devoluciones_pendientes" ? { data: [{ id: DEV }], error: null } : { data: null, error: null }),
+      (l) =>
+        l.funcion === "devoluciones_pendientes"
+          ? { data: [{ id: DEV }], error: null }
+          : { data: null, error: null },
       filas,
     );
-    const r = await reintentarDevoluciones({ db, devolver: devolver(new Error("sin respuesta")) });
+    const r = await reintentarDevoluciones({
+      db,
+      devolver: devolver(new Error("sin respuesta")),
+    });
     expect(r).toMatchObject({ revisadas: 1, pendientes: 1 });
-    expect(db.llamadas.map((l) => l.funcion)).toEqual(["devoluciones_pendientes"]);
+    expect(db.llamadas.map((l) => l.funcion)).toEqual([
+      "devoluciones_pendientes",
+      "anotar_falla_de_devolucion",
+    ]);
   });
 });

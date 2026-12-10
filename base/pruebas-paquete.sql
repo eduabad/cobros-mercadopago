@@ -1,6 +1,6 @@
 -- =====================================================================================
 -- Paquete de cobro con Mercado Pago · pruebas del paquete solo (sin ninguna app)
--- Se corre DESPUÉS de 001 a 006, en la misma base (o en una copia con los esquemas renombrados: probar-copia-base.mjs).
+-- Se corre DESPUÉS de 001 a 008, en la misma base (o en una copia con los esquemas renombrados: probar-copia-base.mjs).
 -- Usa una "app de prueba": una tabla temporal de objetos y ganchos de prueba que se crean dentro de la transacción.
 -- Crea usuarios de prueba en auth.users. Todo se deshace al final: el resultado sale como error, a propósito:
 --   "RESULTADO: X de Y bien | FALLAS: ..."
@@ -76,6 +76,8 @@ declare
   g1 uuid; g2 uuid; g3 uuid; gx uuid; d1 uuid; d2 uuid; dv uuid; ab1 uuid; ab2 uuid; ab3 uuid; ab4 uuid; ab5 uuid; abx uuid;
   j jsonb; j2 jsonb; n integer; n2 integer; n3 integer; s text; s2 text; b boolean; d date; d0 date; hoy date; rec record;
   q1 bigint; q2 bigint; q3 bigint; f1 uuid; f2 uuid;
+  p7o1 uuid := gen_random_uuid(); p7o2 uuid := gen_random_uuid(); p7o3 uuid := gen_random_uuid(); p7d uuid; p7g uuid; p7g2 uuid; p7dv uuid;   -- 007
+  r8o1 uuid := gen_random_uuid(); r8o2 uuid := gen_random_uuid(); r8o3 uuid := gen_random_uuid(); r8d1 uuid; r8d2 uuid; r8d3 uuid; r8o4 uuid := gen_random_uuid(); r8d4 uuid;   -- 008
   v_ok integer; v_total integer; v_fallas text;
 begin
   hoy := cobros_privado.hoy('America/Argentina/Buenos_Aires');
@@ -265,8 +267,8 @@ begin
   j := cobros.aplicar_pago('cuenta_b', null, 'aprobado', 1500, 'ARS', null, 'MP-C3', now(), 'SUS-1');
   perform pg_temp.chk('F24', j->>'motivo' = 'cuenta_distinta' and (select count(*) from cobros.pagos) = n, 'cuota cruzada: ' || j::text);
   -- débito inexistente: rastro y un solo llamado al gancho por cobro aprobado (un rechazo no llama)
-  j := cobros.aplicar_pago('cuenta_a', null, 'aprobado', 77, 'ARS', null, 'MP-H1', now(), 'SUS-NADA');
-  j := cobros.aplicar_pago('cuenta_a', null, 'aprobado', 77, 'ARS', null, 'MP-H1', now(), 'SUS-NADA');
+  j := cobros.aplicar_pago('cuenta_a', null, 'aprobado', 77, 'ARS', null, 'MP-H1', now() - interval '1 hour', 'SUS-NADA');
+  j := cobros.aplicar_pago('cuenta_a', null, 'aprobado', 77, 'ARS', null, 'MP-H1', now() - interval '1 hour', 'SUS-NADA');
   j2 := cobros.aplicar_pago('cuenta_a', null, 'rechazado', 78, 'ARS', null, 'MP-H2', now(), 'SUS-NADA');
   perform pg_temp.chk('F25', j->>'resultado' = 'debito_inexistente' and j2->>'resultado' = 'debito_inexistente'
     and (select count(*) from pg_temp.llamadas where que = 'cobro_huerfano') = 1
@@ -769,6 +771,148 @@ begin
     and pg_temp.err(format('update cobros.abonos set cortesia = true where id = %L', ab5)) like '%gancho_de_prueba_falla%',
     'el gancho de abonos frenó el borrado: ' || coalesce(s, 'sin rastro'));
 
+  -- =================================================================== 007: arreglos de la revisión adversarial (25/11/2026)
+  insert into pg_temp.objetos (id, pagador, acepta_debito) values (p7o1, u1, true), (p7o2, u2, false), (p7o3, u2, false);
+  -- P7-1: cuota aprobada hace menos de 30 minutos de un débito que no está anotado: falla sin dejar nada (se reintenta)
+  s := pg_temp.err('select cobros.aplicar_pago(''cuenta_a'', null, ''aprobado'', 900, ''ARS'', null, ''MP-P7-1'', now(), ''SUS-P7-1'')');
+  perform pg_temp.chk('P7-1', s = 'debito_por_anotar' and not exists (select 1 from cobros.historial where detalle->>'mp_pago_id' = 'MP-P7-1')
+    and not exists (select 1 from pg_temp.llamadas where que = 'cobro_huerfano' and dato->>'mp_pago_id' = 'MP-P7-1'),
+    'cuota de un débito por anotar: ' || coalesce(s, 'se pudo'));
+  -- P7-2: anotado el débito, la misma cuota se aplica
+  p7d := cobros.registrar_debito('cuenta_a', p7o1, 'SUS-P7-1', 900, 'activo');
+  j := cobros.aplicar_pago('cuenta_a', null, 'aprobado', 900, 'ARS', null, 'MP-P7-1', now(), 'SUS-P7-1');
+  perform pg_temp.chk('P7-2', j->>'resultado' = 'aplicado', 'la cuota no se aplicó con el débito anotado: ' || j::text);
+  -- P7-3: cambio de monto: la cuota con el monto de antes se aplica con lo cobrado; otro monto, para revisar
+  update cobros.debitos set monto = 1000 where id = p7d;
+  j := cobros.aplicar_pago('cuenta_a', null, 'aprobado', 900, 'ARS', null, 'MP-P7-2', now(), 'SUS-P7-1');
+  j2 := cobros.aplicar_pago('cuenta_a', null, 'aprobado', 950, 'ARS', null, 'MP-P7-3', now(), 'SUS-P7-1');
+  perform pg_temp.chk('P7-3', j->>'resultado' = 'aplicado' and (select monto from cobros.pagos where mp_pago_id = 'MP-P7-2') = 900
+    and (select monto_anterior = 900 and monto_cambiado_en is not null from cobros.debitos where id = p7d)
+    and j2->>'motivo' = 'monto_distinto', 'monto de antes del cambio: ' || j::text || ' / ' || j2::text);
+  -- P7-4: el monto de un pedido de cambio (Mercado Pago ya cobra el nuevo y la base no lo anotó)
+  insert into cobros.pedidos_mp (cuenta, tipo, motivo, debito_id, mp_suscripcion_id, monto)
+    values ('cuenta_a', 'cambiar_monto', 'precio', p7d, 'SUS-P7-1', 1200);
+  j := cobros.aplicar_pago('cuenta_a', null, 'aprobado', 1200, 'ARS', null, 'MP-P7-4', now(), 'SUS-P7-1');
+  perform pg_temp.chk('P7-4', j->>'resultado' = 'aplicado' and (select monto from cobros.pagos where mp_pago_id = 'MP-P7-4') = 1200,
+    'monto del pedido de cambio: ' || j::text);
+  -- P7-5: otro cobro del mismo pago con otra order: un pago propio para revisar, con esa order; el aviso repetido no suma
+  j := cobros_privado.abrir_pago('cuenta_a', p7o2, u2, 'P7 dos', 300, 'ARS'); p7g := (j->>'id')::uuid;
+  perform cobros.registrar_order(p7g, 'ORD-P7-A', 'https://pago.prueba/p7', now() + interval '1 day');
+  j := cobros.aplicar_pago('cuenta_a', p7g, 'aprobado', 300, 'ARS', 'ORD-P7-A', 'MP-P7-A', now());
+  j2 := cobros.aplicar_pago('cuenta_a', p7g, 'aprobado', 300, 'ARS', 'ORD-P7-B', 'MP-P7-B', now());
+  s := cobros.aplicar_pago('cuenta_a', p7g, 'aprobado', 300, 'ARS', 'ORD-P7-B', 'MP-P7-B', now())->>'resultado';
+  select id into p7g2 from cobros.pagos where mp_order_id = 'ORD-P7-B';
+  perform pg_temp.chk('P7-5', j->>'resultado' = 'aplicado' and j2->>'motivo' = 'otro_cobro' and s = 'repetido'
+    and (select para_revisar and revisar_motivo = 'otro_cobro' and estado = 'aprobado' and aplicado_en is null and objeto_id = p7o2
+         and pagador_id = u2 and monto = 300 from cobros.pagos where id = p7g2)
+    and (select not para_revisar and aplicado_en is not null from cobros.pagos where id = p7g)
+    and (select count(*) from cobros.revisiones where pago_id = p7g2 and motivo = 'otro_cobro') = 1
+    and not exists (select 1 from cobros.revisiones where pago_id = p7g),
+    'otro cobro: ' || j::text || ' / ' || j2::text || ' / ' || coalesce(s, ''));
+  -- P7-6: el "devuelto" de esa order va a su pago, no al bueno
+  j := cobros.aplicar_pago('cuenta_a', p7g, 'devuelto', 300, 'ARS', 'ORD-P7-B', 'MP-P7-B', now());
+  perform pg_temp.chk('P7-6', (select estado from cobros.pagos where id = p7g2) = 'devuelto' and (select estado from cobros.pagos where id = p7g) = 'aprobado',
+    'el aviso de la otra order tocó el pago bueno: ' || j::text);
+  -- P7-7: una devolución que Mercado Pago no hace: 5 intentos siguen pedida; el sexto, fallo_medio, con el gancho; sigue abierta
+  p7dv := cobros_privado.pedir_devolucion(p7g, 300, 'prueba', null);
+  for n in 1..5 loop s := cobros.anotar_falla_de_devolucion(p7dv); end loop;
+  s2 := cobros.anotar_falla_de_devolucion(p7dv);
+  perform pg_temp.chk('P7-7', s = 'pedida' and s2 = 'fallo_medio'
+    and (select estado = 'fallo_medio' and intentos = 6 from cobros.devoluciones where id = p7dv)
+    and (select count(*) from pg_temp.llamadas where que = 'devolucion_resuelta' and dato->>'devolucion' = p7dv::text and dato->>'estado' = 'fallo_medio') = 1
+    and pg_temp.err(format('select cobros_privado.pedir_devolucion(%L, 1, ''prueba'', null)', p7g)) like '%ya_pedida%'
+    and pg_temp.err(format('select cobros.anotar_falla_de_devolucion(%L)', p7dv)) like '%devolucion_inexistente%'
+    and not exists (select 1 from cobros.devoluciones_pendientes('cuenta_a', 100) x where x.id = p7dv),
+    'fallo del medio: ' || coalesce(s, 'nulo') || ' / ' || coalesce(s2, 'nulo'));
+  -- P7-8: se cierra a mano
+  perform cobros.registrar_devolucion(p7dv, 'manual');
+  perform pg_temp.chk('P7-8', (select estado from cobros.devoluciones where id = p7dv) = 'manual' and (select estado from cobros.pagos where id = p7g) = 'devuelto',
+    'la devolución fallo_medio no se cerró a mano');
+  -- P7-9: el pago ya no está aprobado (contracargo): fallo_medio al primer intento
+  j := cobros_privado.abrir_pago('cuenta_a', p7o3, u2, 'P7 tres', 400, 'ARS'); p7g := (j->>'id')::uuid;
+  perform cobros.aplicar_pago('cuenta_a', p7g, 'aprobado', 400, 'ARS', 'ORD-P7-C', 'MP-P7-C', now());
+  p7dv := cobros_privado.pedir_devolucion(p7g, 400, 'prueba', null);
+  perform cobros.aplicar_pago('cuenta_a', p7g, 'contracargo', 400, 'ARS', 'ORD-P7-C', 'MP-P7-C', now());
+  s := cobros.anotar_falla_de_devolucion(p7dv);
+  perform pg_temp.chk('P7-9', s = 'fallo_medio', 'con el pago en contracargo: ' || coalesce(s, 'nulo'));
+  -- P7-10: solo el servidor
+  perform pg_temp.p('P7-10a', u1, format('select cobros.anotar_falla_de_devolucion(%L)', p7dv), '42501');
+  perform pg_temp.p('P7-10b', null, format('select cobros.anotar_falla_de_devolucion(%L)', p7dv), '42501');
+  perform pg_temp.chk('P7-10c', has_function_privilege('service_role', 'cobros.anotar_falla_de_devolucion(uuid, integer)', 'execute')
+    and not has_function_privilege('authenticated', 'cobros.anotar_falla_de_devolucion(uuid, integer)', 'execute')
+    and not has_function_privilege('service_role', 'cobros_privado.anotar_cambio_de_monto()', 'execute'), 'permisos de 007');
+
+  -- =================================================================== 008: la lista de la revisión diaria de los débitos
+  insert into pg_temp.objetos (id, pagador, acepta_debito) values (r8o1, u1, true), (r8o2, u2, true), (r8o3, u2, true);
+  r8d1 := cobros.registrar_debito('cuenta_a', r8o1, 'SUS-R8-1', 700, 'activo');
+  r8d2 := cobros.registrar_debito('cuenta_a', r8o2, 'SUS-R8-2', 700, 'activo');
+  r8d3 := cobros.registrar_debito('cuenta_a', r8o3, 'SUS-R8-3', 700, 'activo');
+  -- R8-1: un débito activo sale con su estado y su monto, sin pedido
+  perform pg_temp.chk('R8-1', exists (select 1 from cobros.debitos_para_revisar('cuenta_a') x
+    where x.mp_suscripcion_id = 'SUS-R8-1' and x.estado = 'activo' and x.monto = 700 and not x.con_pedido), 'el débito activo no salió');
+  -- R8-2: con un pedido esperando en la cola sale con con_pedido; hecho el pedido, sin
+  perform cobros_privado.pedir_mp('pausar', 'prueba', array[r8d2]);
+  b := (select x.con_pedido from cobros.debitos_para_revisar('cuenta_a') x where x.mp_suscripcion_id = 'SUS-R8-2');
+  update cobros.pedidos_mp set estado = 'hecho', hecho_en = now() where debito_id = r8d2 and estado = 'pendiente';
+  perform pg_temp.chk('R8-2', b and not (select x.con_pedido from cobros.debitos_para_revisar('cuenta_a') x where x.mp_suscripcion_id = 'SUS-R8-2'),
+    'con_pedido: ' || coalesce(b::text, 'nulo'));
+  -- R8-3: pausado sale; cancelado hace poco sale; cancelado hace más de 40 días no (sí con un tope mayor); con 0 días, ninguno cancelado
+  perform cobros.registrar_debito('cuenta_a', r8o2, 'SUS-R8-2', 700, 'pausado');
+  perform cobros.registrar_debito('cuenta_a', r8o3, 'SUS-R8-3', 700, 'cancelado');
+  b := exists (select 1 from cobros.debitos_para_revisar('cuenta_a') x where x.mp_suscripcion_id = 'SUS-R8-3' and x.estado = 'cancelado');
+  update cobros.debitos set baja_en = now() - interval '41 days' where id = r8d3;
+  perform pg_temp.chk('R8-3', b
+    and exists (select 1 from cobros.debitos_para_revisar('cuenta_a') x where x.mp_suscripcion_id = 'SUS-R8-2' and x.estado = 'pausado')
+    and not exists (select 1 from cobros.debitos_para_revisar('cuenta_a') x where x.mp_suscripcion_id = 'SUS-R8-3')
+    and exists (select 1 from cobros.debitos_para_revisar('cuenta_a', 50) x where x.mp_suscripcion_id = 'SUS-R8-3')
+    and not exists (select 1 from cobros.debitos_para_revisar('cuenta_a', 0) x where x.estado = 'cancelado'),
+    'la lista de cancelados no respeta los días');
+  -- R8-4: solo los débitos de la cuenta pedida
+  perform pg_temp.chk('R8-4', not exists (select 1 from cobros.debitos_para_revisar('cuenta_b') x where x.mp_suscripcion_id like 'SUS-R8-%')
+    and not exists (select 1 from cobros.debitos_para_revisar('no_existe')), 'salieron débitos de otra cuenta');
+  -- R8-5: solo el servidor
+  perform pg_temp.p('R8-5a', u1, 'select * from cobros.debitos_para_revisar(''cuenta_a'')', '42501');
+  perform pg_temp.p('R8-5b', null, 'select * from cobros.debitos_para_revisar(''cuenta_a'')', '42501');
+  perform pg_temp.p('R8-5c', SRV, 'select * from cobros.debitos_para_revisar(''cuenta_a'')', 'ok');
+  perform pg_temp.p('R8-5d', u1, 'select cobros.registrar_debito_revisado(''cuenta_a'', ''SUS-R8-1'', 700, ''cancelado'')', '42501');
+  perform pg_temp.p('R8-5e', u1, 'select cobros.debito_revisado(''cuenta_a'', ''SUS-R8-1'')', '42501');
+  -- R8-6: copiar el estado consultado: anota si cambió; igual si no; nunca sobre un cancelado ni con un pedido en la cola
+  s := cobros.registrar_debito_revisado('cuenta_a', 'SUS-R8-1', 700, 'activo');
+  s2 := cobros.registrar_debito_revisado('cuenta_a', 'SUS-R8-1', 700, 'pausado');
+  perform pg_temp.chk('R8-6a', s = 'igual' and s2 = 'anotado' and (select estado from cobros.debitos where id = r8d1) = 'pausado',
+    'copiar el estado: ' || coalesce(s, 'nulo') || ' / ' || coalesce(s2, 'nulo'));
+  update cobros.debitos set baja_en = now() where id = r8d3;
+  s := cobros.registrar_debito_revisado('cuenta_a', 'SUS-R8-3', 700, 'activo');
+  perform cobros_privado.pedir_mp('reanudar', 'prueba', array[r8d1]);
+  s2 := cobros.registrar_debito_revisado('cuenta_a', 'SUS-R8-1', 900, 'cancelado');
+  perform pg_temp.chk('R8-6b', s = 'salteado' and s2 = 'salteado' and (select estado from cobros.debitos where id = r8d3) = 'cancelado'
+    and (select estado = 'pausado' and monto = 700 from cobros.debitos where id = r8d1),
+    'pisó un cancelado o un débito con pedido: ' || coalesce(s, 'nulo') || ' / ' || coalesce(s2, 'nulo'));
+  update cobros.pedidos_mp set estado = 'hecho', hecho_en = now() where debito_id = r8d1 and estado = 'pendiente';
+  perform pg_temp.chk('R8-6c', cobros.registrar_debito_revisado('cuenta_a', 'SUS-NO-EXISTE', 700, 'activo') = 'sin_debito'
+    and cobros.registrar_debito_revisado('cuenta_b', 'SUS-R8-1', 700, 'activo') = 'sin_debito'
+    and pg_temp.err('select cobros.registrar_debito_revisado(''cuenta_a'', ''SUS-R8-1'', 700, ''borrado'')') like '%dato_invalido%'
+    and pg_temp.err('select cobros.registrar_debito_revisado(''cuenta_a'', ''SUS-R8-1'', 0, ''activo'')') like '%dato_invalido%',
+    'datos inválidos o de otra cuenta');
+  -- R8-7: las cuotas ya aplicadas vienen en cuotas_conocidas
+  perform cobros.registrar_debito('cuenta_a', r8o1, 'SUS-R8-1', 700, 'activo');
+  j := cobros.aplicar_pago('cuenta_a', null, 'aprobado', 700, 'ARS', null, 'MP-R8-1', now(), 'SUS-R8-1');
+  perform pg_temp.chk('R8-7', j->>'resultado' = 'aplicado'
+    and (select x.cuotas_conocidas from cobros.debitos_para_revisar('cuenta_a') x where x.mp_suscripcion_id = 'SUS-R8-1') = '{"MP-R8-1": "aprobado"}'::jsonb
+    and (select x.cuotas_conocidas from cobros.debitos_para_revisar('cuenta_a') x where x.mp_suscripcion_id = 'SUS-R8-2') = '{}'::jsonb,
+    'cuotas conocidas: ' || j::text);
+  -- R8-8: revisado va después de los no revisados del mismo grupo; un débito sin dueño no sale
+  update cobros.debitos set alta_en = now() - interval '20 days' where id in (r8d1, r8d2);
+  perform cobros.debito_revisado('cuenta_a', 'SUS-R8-1');
+  insert into pg_temp.objetos (id, pagador, acepta_debito) values (r8o4, u1, true);
+  r8d4 := cobros.registrar_debito('cuenta_a', r8o4, 'SUS-R8-4', 700, 'activo');
+  update cobros.debitos set objeto_id = null where id = r8d4;
+  perform pg_temp.chk('R8-8', (select revisado_en is not null from cobros.debitos where id = r8d1)
+    and (select array_position(a, 'SUS-R8-2') < array_position(a, 'SUS-R8-1') from (select array_agg(x.mp_suscripcion_id) a
+         from cobros.debitos_para_revisar('cuenta_a') x) z)
+    and not exists (select 1 from cobros.debitos_para_revisar('cuenta_a') x where x.mp_suscripcion_id = 'SUS-R8-4'),
+    'orden de la revisión o débito sin dueño');
+
   -- =================================================================== permisos de cada objeto (PK1 a PK4)
   for rec in select c.relname, c.relrowsecurity from pg_class c join pg_namespace s0 on s0.oid = c.relnamespace
              where s0.nspname = 'cobros' and c.relkind = 'r' order by c.relname loop
@@ -787,7 +931,7 @@ begin
       and not has_function_privilege('anon', rec.oid, 'execute')
       and has_function_privilege('authenticated', rec.oid, 'execute') = (rec.proname = 'estado_de_mi_abono'), 'permisos de ' || rec.proname);
   end loop;
-  perform pg_temp.chk('PK2n', (select count(*) from pg_proc p join pg_namespace s0 on s0.oid = p.pronamespace where s0.nspname = 'cobros') = 28,
+  perform pg_temp.chk('PK2n', (select count(*) from pg_proc p join pg_namespace s0 on s0.oid = p.pronamespace where s0.nspname = 'cobros') = 32,
     'cantidad de funciones del servidor');
   select count(*), coalesce(string_agg(p.proname, ', '), '') into n, s from pg_proc p join pg_namespace s0 on s0.oid = p.pronamespace
     where s0.nspname in ('cobros_privado', 'cobros_ganchos')
